@@ -24,8 +24,9 @@ every forward, while gradients flow through the main attention Q/K/V path.
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -423,17 +424,52 @@ def gathered_qsa_gqa_attention(
     grouped_query = query.unflatten(2, (num_kv_heads, query_groups))
     outputs: list[torch.Tensor] = []
 
+    # Store repeated gathered rows losslessly as their original K/V and row IDs.
+    # The eager bmm saves K transposed and V untransposed, both in float32.
+    offload = os.getenv("QWEN_ACT_OFFLOAD") == "1" and torch.is_grad_enabled()
+    if offload:
+        device = key.device
+        host_kv = (key.detach().cpu(), value.detach().cpu())
+        restored = {}
+
+        def unpack(item):
+            if isinstance(item, torch.Tensor):
+                return item.to(device)
+            which, host_ids = item
+            if which not in restored:
+                restored[which] = host_kv[which].to(device)
+            ids = host_ids.to(device).long().clamp_min(0)
+            batch_ids = torch.arange(batch_size, device=device).view(-1, 1, 1)
+            rows = restored[which][batch_ids, ids].permute(0, 1, 3, 2, 4).flatten(0, 2).float()
+            return rows.transpose(1, 2).contiguous() if which == 0 else rows.contiguous()
+
     for query_start in range(0, query_sequence_length, _PYTORCH_ORACLE_QUERY_CHUNK_SIZE):
         query_end = min(query_start + _PYTORCH_ORACLE_QUERY_CHUNK_SIZE, query_sequence_length)
         chunk_query = grouped_query[:, query_start:query_end]
         chunk_token_ids = selected_token_ids[:, query_start:query_end]
-        chunk_output = _gathered_qsa_gqa_attention_chunk(
-            chunk_query,
-            key,
-            value,
-            chunk_token_ids,
-            softmax_scale=scale,
-        )
+        ctx = nullcontext()
+        if offload and query_start % (2 * _PYTORCH_ORACLE_QUERY_CHUNK_SIZE) == 0:
+            width = chunk_token_ids.size(-1)
+            n = batch_size * chunk_token_ids.size(1) * num_kv_heads
+            host_ids = chunk_token_ids.detach().cpu()
+
+            def pack(t, width=width, n=n, host_ids=host_ids):
+                if width > head_dim and head_dim > query_groups and t.dtype == torch.float32:
+                    if t.shape == (n, head_dim, width):
+                        return (0, host_ids)
+                    if t.shape == (n, width, head_dim):
+                        return (1, host_ids)
+                return t.detach().cpu()
+
+            ctx = torch.autograd.graph.saved_tensors_hooks(pack, unpack)
+        with ctx:
+            chunk_output = _gathered_qsa_gqa_attention_chunk(
+                chunk_query,
+                key,
+                value,
+                chunk_token_ids,
+                softmax_scale=scale,
+            )
         outputs.append(chunk_output)
 
     return torch.cat(outputs, dim=1)

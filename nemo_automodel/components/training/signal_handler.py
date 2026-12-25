@@ -44,7 +44,7 @@ def get_device(local_rank: int | None = None) -> torch.device:
             device = torch.device("cuda")
         else:
             device = torch.device(f"cuda:{local_rank}")
-    elif backend == "gloo":
+    elif backend == "gloo" or "cpu:gloo" in str(backend):
         device = torch.device("cpu")
     else:
         raise RuntimeError

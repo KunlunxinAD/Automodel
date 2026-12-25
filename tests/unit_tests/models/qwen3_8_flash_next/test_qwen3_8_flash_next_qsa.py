@@ -303,6 +303,25 @@ def test_frozen_indexer_survives_meta_materialization_and_checkpoint_load() -> N
         torch.testing.assert_close(value, checkpoint_state[name])
 
 
+def test_qsa_offload_preserves_routes_and_gradients(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover alternating chunks, a short tail, duplicate routes and padding."""
+    torch.manual_seed(32)
+    inputs = [torch.randn(2, 37, heads, 8, requires_grad=True) for heads in (4, 2, 2)]
+    routes = torch.randint(0, 37, (2, 37, 13))
+    routes[:, 0] = -1
+    routes[:, :, -1] = routes[:, :, 0]
+    original = routes.clone()
+    grad = torch.randn_like(inputs[0])
+    monkeypatch.delenv("QWEN_ACT_OFFLOAD", raising=False)
+    reference = gathered_qsa_gqa_attention(*inputs, routes)
+    expected = torch.autograd.grad(reference, inputs, grad)
+    monkeypatch.setenv("QWEN_ACT_OFFLOAD", "1")
+    actual = gathered_qsa_gqa_attention(*inputs, routes)
+    torch.testing.assert_close(actual, reference)
+    torch.testing.assert_close(torch.autograd.grad(actual, inputs, grad), expected)
+    torch.testing.assert_close(routes, original)
+
+
 def test_gathered_qsa_oracle_handles_duplicate_and_padding_ids() -> None:
     """The CPU oracle keeps duplicate-ID gradients and erases empty rows."""
     torch.manual_seed(41)

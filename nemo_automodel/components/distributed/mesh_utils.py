@@ -124,7 +124,7 @@ def _infer_dp_size(
 def _mesh_device_type() -> str:
     if dist.is_available() and dist.is_initialized():
         backend = str(dist.get_backend()).lower()
-        return "cuda" if "nccl" in backend and torch.cuda.is_available() else "cpu"
+        return "cuda" if ("nccl" in backend or "cuda:gloo" in backend) and torch.cuda.is_available() else "cpu"
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
@@ -191,7 +191,11 @@ def _nccl_backend_override(
     backend override those groups keep PyTorch's default NCCL timeout.
     Preserve composite backends so CPU-offloaded tensors can still use Gloo.
     """
-    if timeout_minutes is None or device_type != "cuda":
+    if (
+        timeout_minutes is None
+        or device_type != "cuda"
+        or (dist.is_initialized() and "cuda:gloo" in str(dist.get_backend()))
+    ):
         return None
 
     timeout = datetime.timedelta(minutes=timeout_minutes)

@@ -73,6 +73,33 @@ class LinearCrossEntropy(nn.Module):
         if mesh_world_size == 1:
             return lm_weight.full_tensor()
 
+        if (
+            dist.is_initialized()
+            and "cuda:gloo" in str(dist.get_backend())
+            and mesh.ndim == 1
+            and lm_weight.placements[0].is_shard(0)
+            and lm_weight.size(0) % mesh_world_size == 0
+        ):
+            # Keep the full-head gradient averaging contract for even vocab shards.
+            local = lm_weight.to_local()
+            full_shape, shard_shape = lm_weight.shape, local.shape
+            group = mesh.get_group()
+
+            class GatherHead(torch.autograd.Function):
+                @staticmethod
+                def forward(ctx, shard):
+                    out = shard.new_empty(full_shape)
+                    dist.all_gather_into_tensor(out, shard.contiguous(), group=group)
+                    return out
+
+                @staticmethod
+                def backward(ctx, grad):
+                    shard_grad = grad.new_empty(shard_shape)
+                    dist.reduce_scatter_tensor(shard_grad, (grad / reduce_world_size).contiguous(), group=group)
+                    return shard_grad
+
+            return GatherHead.apply(local)
+
         from torch.distributed.tensor import Partial
 
         # ``Partial`` tells DTensor autograd to reduce-scatter the full gradient

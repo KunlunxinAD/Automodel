@@ -39,6 +39,8 @@ parallelism, or packed sequences, are rejected.
 from __future__ import annotations
 
 import copy
+import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -536,19 +538,41 @@ class Qwen3_8_FlashNextTextModelBackend(nn.Module):
 
         hidden_states = inputs_embeds
         captured_states: list[torch.Tensor] | None = [hidden_states] if output_hidden_states else None
-        for layer in self.layers.values():
-            hidden_states = layer(
-                hidden_states,
-                input_ids=input_ids,
-                freqs_cis=freqs_cis,
-                attention_mask=attention_mask,
-                padding_mask=padding_mask,
-                position_ids=position_ids,
-                cp_context=_qwen3_8_flash_next_cp_context,
-                **attn_kwargs,
-            )
-            if captured_states is not None:
-                captured_states.append(hidden_states)
+        # Offload the saved decoder inputs across checkpoint boundaries. Keep
+        # weights, routing decisions and checkpoint recomputation unchanged.
+        hooks = nullcontext()
+        if self.training and torch.is_grad_enabled() and os.getenv("QWEN_ACT_OFFLOAD") == "1":
+            padded_length = sequence_length + (self.config.ple_conv_kernel_size - 1) * self.config.ngram_size
+
+            def pack(t):
+                if t.is_cuda and t.ndim >= 3 and t.is_floating_point() and not t.is_leaf:
+                    return (t.device, t.detach().cpu())
+                return t.detach()
+
+            def unpack(saved):
+                if isinstance(saved, torch.Tensor):
+                    return saved
+                device, host = saved
+                # Leave workspace for the PLE convolution before restoring its padded input.
+                if host.ndim == 3 and host.shape[-1] == padded_length:
+                    torch.cuda.empty_cache()
+                return host.to(device)
+
+            hooks = torch.autograd.graph.saved_tensors_hooks(pack, unpack)
+        with hooks:
+            for layer in self.layers.values():
+                hidden_states = layer(
+                    hidden_states,
+                    input_ids=input_ids,
+                    freqs_cis=freqs_cis,
+                    attention_mask=attention_mask,
+                    padding_mask=padding_mask,
+                    position_ids=position_ids,
+                    cp_context=_qwen3_8_flash_next_cp_context,
+                    **attn_kwargs,
+                )
+                if captured_states is not None:
+                    captured_states.append(hidden_states)
 
         mtp_hidden_states = None
         mtp_document_ids = None

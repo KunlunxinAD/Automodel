@@ -330,7 +330,10 @@ def print_trainable_parameters(model: nn.Module, name: str = "Model") -> tuple[i
         logging.info(f"Trainable parameters: {trainable_params:,}")
         logging.info(f"Total parameters: {total_params:,}")
         logging.info(f"Trainable parameters percentage: {trainable_pct:.2f}%")
-        logging.info(f"Param L2 norm: {local_sq_norm:.4f}")
+        if torch.distributed.is_initialized() and "cuda:gloo" in str(torch.distributed.get_backend()):
+            logging.info("Startup L2 norm not collected on CUDA Gloo")
+        else:
+            logging.info(f"Param L2 norm: {local_sq_norm:.4f}")
         logging.info("--------------------------------")
     except Exception:
         logging.info(f"{name} summary: <unavailable>")

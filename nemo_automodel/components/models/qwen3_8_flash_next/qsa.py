@@ -467,12 +467,15 @@ def select_qsa_cuda_kernel(backend: str) -> Callable[..., torch.Tensor] | None:
     Args:
         backend: ``backend.attn`` value; "flex", "triton", "fa4" and "cudnn" have CUDA kernels. FA4 requires SM90 or an
             SM100-family GPU (10.x/11.x), BF16 and D256; cuDNN requires SM100/SM103 BF16 D256 and equal Q/KV
-            extents. Triton consumes indexed BF16 D256 routes on SM90+.
+            extents. Triton consumes indexed BF16 D256 routes on SM90+. Explicit "eager" selects the
+            gathered PyTorch implementation for short sequences on devices such as Kunlun P800.
 
     Returns:
         The CUDA kernel, or None for an unsupported backend. Only Flex accepts the ``flex_mask`` keyword.
         CPU execution always uses the PyTorch oracle.
     """
+    if backend == "eager":
+        return gathered_qsa_gqa_attention
     if backend == "triton":
         return triton_sparse_gqa_attention
     if backend == "fa4":
@@ -530,7 +533,7 @@ def qsa_gqa_attention(
     if cuda_kernel is None:
         raise RuntimeError(
             "Qwen3.8-Flash-Next CUDA QSA requires backend.attn='flex', 'fa4', 'triton', or 'cudnn'; "
-            "call gathered_qsa_gqa_attention directly for a numerical oracle"
+            "or select backend.attn='eager' for the gathered PyTorch implementation"
         )
     if flex_mask is None:
         return cuda_kernel(query, key, value, selected_token_ids, softmax_scale=softmax_scale)

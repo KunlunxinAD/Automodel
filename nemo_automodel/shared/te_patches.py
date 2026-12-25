@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import itertools
 import logging
+import os
 from typing import Any
 
 import torch
@@ -446,7 +447,9 @@ def _apply_fused_adam_cached_lists_patch() -> None:
         dtype = optimizer.name_to_dtype_map[name]
         if dtype == torch.float32:
             return True
-        return dtype == torch.bfloat16 and bool(optimizer.fuse_unscale) and name in ("exp_avg", "exp_avg_sq")
+        return (
+            dtype == torch.bfloat16 and getattr(optimizer, "fuse_unscale", False) and name in ("exp_avg", "exp_avg_sq")
+        )
 
     def build_plan(optimizer, group: dict):
         """Replay the original per-parameter loop once.
@@ -507,6 +510,45 @@ def _apply_fused_adam_cached_lists_patch() -> None:
             or getattr(self, "use_decoupled_grad", False)
         ):
             return original_step(self, closure, grad_scaler)
+
+        # XAV TE 2.12 materializes both BF16 moments in FP32 per group. Run
+        # its original step on row views of a standalone large embedding,
+        # retaining one step counter and the original DTensor checkpoint keys.
+        rows = 0 if hasattr(self, "fuse_unscale") else int(os.environ.get("NEMO_TE_EMBEDDING_CHUNK_ROWS", "0"))
+        groups = self.param_groups
+        if rows > 0 and groups and len(groups[0]["params"]) == 1 and hasattr(self, "_scales"):
+            p = groups[0]["params"][0]
+            weight = local_tensor(p).detach()
+            if (
+                weight.ndim == 2
+                and weight.size(0) > rows
+                and p.grad is not None
+                and p.dtype == torch.bfloat16
+                and self.master_weights
+                and self.store_param_remainders
+                and all(self.name_to_dtype_map[k] == torch.bfloat16 for k in ("exp_avg", "exp_avg_sq"))
+            ):
+                if not self.state[p]:
+                    self.initialize_state(p, True)
+                chunks = []
+                try:
+                    for start in range(0, weight.size(0), rows):
+                        sl = slice(start, start + rows)
+                        view = weight[sl]
+                        view.grad = local_tensor(p.grad).detach()[sl]
+                        chunks.append(dict(groups[0], params=[view]))
+                        self.state[view] = {k: local_tensor(v)[sl] for k, v in self.state[p].items()}
+                        self._scales[view] = self._scales[p]
+                    self.param_groups = chunks + groups[1:]
+                    result = original_step(self, closure, grad_scaler)
+                    groups[0]["step"] = chunks[0]["step"]
+                    return result
+                finally:
+                    self.param_groups = groups
+                    for chunk in chunks:
+                        view = chunk["params"][0]
+                        self.state.pop(view, None)
+                        self._scales.pop(view, None)
 
         plans = self.__dict__.get("_nemo_fused_adam_plans")
         if plans is None or len(plans) != len(self.param_groups):

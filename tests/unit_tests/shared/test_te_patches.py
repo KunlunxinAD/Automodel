@@ -732,6 +732,30 @@ class TestFusedAdamCachedListsPatch:
             out.append(_snapshot(calls))
         return out
 
+    @pytest.mark.parametrize("rows, sizes", [(0, [5]), (2, [2, 2, 1])])
+    def test_legacy_te_embedding_steps(self, monkeypatch, rows, sizes):
+        monkeypatch.setenv("NEMO_TE_EMBEDDING_CHUNK_ROWS", str(rows))
+        _, FusedAdam, calls = self._patched_module(monkeypatch)
+        weight = torch.nn.Parameter(torch.randn(5, 3, dtype=torch.bfloat16))
+        optimizer = FusedAdam([weight])
+        del optimizer.fuse_unscale
+        optimizer._scales = {weight: {}}
+        groups = optimizer.param_groups
+        for step in (1, 2):
+            calls.clear()
+            weight.grad = torch.randn_like(weight)
+            optimizer.step()
+            assert optimizer.param_groups is groups
+            assert groups[0]["step"] == step
+            assert list(optimizer.state) == list(optimizer._scales) == [weight]
+            assert [call[2][1][0].size(0) for call in calls] == sizes
+            for col, tensor in enumerate([weight.grad, weight, *optimizer.state[weight].values()]):
+                pieces = [call[2][col][0] for call in calls]
+                torch.testing.assert_close(torch.cat(pieces), tensor)
+                assert all(
+                    piece.untyped_storage().data_ptr() == tensor.untyped_storage().data_ptr() for piece in pieces
+                )
+
     def test_cached_steps_reproduce_the_original_calls(self, monkeypatch):
         module, FusedAdam, calls = self._patched_module(monkeypatch)
         params = _fake_params()

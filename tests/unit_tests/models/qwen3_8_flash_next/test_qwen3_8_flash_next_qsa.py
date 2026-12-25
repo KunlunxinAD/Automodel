@@ -465,7 +465,7 @@ def test_qsa_sparse_backend_bypasses_generic_parent_initializer(attn_backend: st
     assert attention.qsa_cuda_kernel is qwen3_8_flash_next_qsa.select_qsa_cuda_kernel(attn_backend)
 
 
-@pytest.mark.parametrize("attn_backend", ["flex", "fa4", "triton", "cudnn", "sdpa"])
+@pytest.mark.parametrize("attn_backend", ["flex", "fa4", "triton", "cudnn", "sdpa", "eager"])
 def test_qsa_cuda_kernel_is_selected_once_at_setup(attn_backend: str) -> None:
     kernel = qwen3_8_flash_next_qsa.select_qsa_cuda_kernel(attn_backend)
     expected = {
@@ -474,6 +474,7 @@ def test_qsa_cuda_kernel_is_selected_once_at_setup(attn_backend: str) -> None:
         "triton": qwen3_8_flash_next_qsa.triton_sparse_gqa_attention,
         "cudnn": qwen3_8_flash_next_qsa.cudnn_sparse_gqa_attention,
         "sdpa": None,
+        "eager": qwen3_8_flash_next_qsa.gathered_qsa_gqa_attention,
     }[attn_backend]
 
     assert kernel is expected

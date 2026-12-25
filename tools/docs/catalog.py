@@ -59,6 +59,10 @@ _DOC_ARCH_ALIASES = {
     # Mistral4 text model is the backbone of Mistral-Small-4 VLM; documented
     # on the Mistral-Small-4 page via the recipe path ``mistral4``.
     "Mistral4ForCausalLM": "mistral4",
+    # NemoChonk is registered before its model pages; the pages go in a separate docs change.
+    "NemoChonkForCausalLM": "Mistral",
+    # Nemotron Shortcut is registered before its model page; the page goes in a separate docs change.
+    "Nemotron4ForConditionalGeneration": "Nemotron",
     # OLMo2 page uses the vendor-branded spelling ``OLMo2`` (all caps "OLM");
     # HF normalized the class name to ``Olmo2``.
     "Olmo2ForCausalLM": "OLMo2ForCausalLM",
@@ -80,6 +84,9 @@ _DOC_ARCH_ALIASES = {
     # Legacy checkpoint architecture name for the renamed Qwen3.8-Flash-Next
     # implementation, documented under its current architecture name.
     "Qwen4ExpForConditionalGeneration": "Qwen3_8_FlashNextForConditionalGeneration",
+    # Qwen4 MoE checkpoints (Qwen4-35B-A3B) store this architecture
+    # name and use the same implementation; documented on the same page.
+    "Qwen4MoeForConditionalGeneration": "Qwen3_8_FlashNextForConditionalGeneration",
     # HF split Seed-OSS into its own arch; the Seed page (``seed.mdx``) covers
     # both Seed-Coder and Seed-OSS under the "Seed-OSS" name.
     "SeedOssForCausalLM": "Seed-OSS",
@@ -122,6 +129,8 @@ MODEL_TYPE_OVERVIEW_PATHS = (
     ("Diffusion", "diffusion/index.mdx"),
     ("Embedding", "embedding/index.mdx"),
     ("Reranking", "reranker/index.mdx"),
+    ("WAM", "wam/index.mdx"),
+    ("Decision", "decision/index.mdx"),
 )
 
 
@@ -135,6 +144,8 @@ MODEL_TYPE_ROUTE_CATEGORIES = {
     "Diffusion": "diffusion",
     "Embedding": "embedding-models",
     "Reranking": "reranking-models",
+    "WAM": "wam",
+    "Decision": "decision-models",
 }
 
 
@@ -147,14 +158,18 @@ GENERATED_MARKER_PAIRS = (
 
 PROVIDER_ORGS = {
     "allenai": "allenai",
+    "amazon": "amazon",
     "baai": "BAAI",
     "baichuan-inc": "baichuan-inc",
     "baidu": "baidu",
+    "bigai": "bigai",
     "bigcode": "bigcode",
     "black-forest-labs": "black-forest-labs",
     "bytedance-seed": "ByteDance-Seed",
+    "cloudflare": "Cloudflare",
     "cohere": "CohereForAI",
     "coherelabs": "CohereLabs",
+    "contrastive-lm": "Contrastive-LM",
     "deepseek-ai": "deepseek-ai",
     "diffusers": "diffusers",
     "eleutherai": "EleutherAI",
@@ -165,6 +180,7 @@ PROVIDER_ORGS = {
     "hunyuanvideo-community": "hunyuanvideo-community",
     "ibm": "ibm-granite",
     "ibm-ai-platform": "ibm-ai-platform",
+    "ifm": "IFM",
     "inceptionai": "inceptionai",
     "inclusionai": "inclusionAI",
     "internlm": "internlm",
@@ -174,12 +190,13 @@ PROVIDER_ORGS = {
     "llava-hf": "llava-hf",
     "lmms-lab": "lmms-lab",
     "meta": "meta-llama",
+    "meta-models": "meta-models",
     "microsoft": "microsoft",
     "MiniMaxAI": "MiniMaxAI",
     "mistralai": "mistralai",
+    "mlx-community": "mlx-community",
     "moonshotai": "moonshotai",
     "nanbeige": "Nanbeige",
-    "meta-models": "meta-models",
     "nvidia": "nvidia",
     "openai": "openai",
     "openai-community": "openai-community",
@@ -191,6 +208,7 @@ PROVIDER_ORGS = {
     "qwen": "Qwen",
     "recursivesi": "RecursiveSI",
     "reflection": "reflection",
+    "runwayml": "runwayml",
     "stabilityai": "stabilityai",
     "stepfun-ai": "stepfun-ai",
     "tencent": "tencent",

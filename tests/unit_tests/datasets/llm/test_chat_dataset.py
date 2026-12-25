@@ -75,6 +75,18 @@ def test_normalize_messages_supports_reasoning_and_tool_call_fields():
     assert none_reasoning[0]["reasoning_content"] == ""
 
 
+def test_normalize_messages_drops_null_tool_calls():
+    msgs = [
+        {"role": "user", "content": "hi", "tool_calls": None},
+        {"role": "assistant", "content": "hello", "tool_calls": None},
+    ]
+    assert tcd._normalize_messages(msgs) == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+    ]
+    assert msgs[1]["tool_calls"] is None  # input rows are left untouched
+
+
 def test_normalize_tool_calls_autofills_missing_id_and_type():
     msgs = [
         {
@@ -202,7 +214,6 @@ def test_load_openai_messages_local_and_errors(tmp_path, monkeypatch):
 
 
 def test_load_openai_messages_local_skip_invalid_samples(tmp_path):
-    
     jsonl = tmp_path / "broken.jsonl"
     jsonl.write_text(
         "\n".join(
@@ -222,6 +233,8 @@ def test_load_openai_messages_local_skip_invalid_samples(tmp_path):
     assert len(rows) == 2
     assert rows[0]["messages"][0]["content"] == "ok-1"
     assert rows[1]["messages"][0]["content"] == "ok-2"
+
+
 def test_load_openai_messages_keeps_rows_with_unicode_line_separators(tmp_path):
     # JSON allows raw U+2028/U+2029/U+0085 inside strings; str.splitlines() would cut these rows in half.
     row = {"messages": [{"role": "user", "content": "a\u2028b\u2029c\u0085d"}, {"role": "assistant", "content": "ok"}]}
@@ -251,6 +264,91 @@ def test_load_openai_messages_local_applies_split_slice(tmp_path, suffix):
     assert contents(tcd._load_openai_messages(str(fp), split="train[3:5]")) == ["q3", "q4"]
     # A plain split name keeps every row.
     assert len(tcd._load_openai_messages(str(fp), split="train")) == 10
+
+
+@pytest.mark.parametrize(
+    ("split", "expected"),
+    [
+        ("train[-2:]", ["q8", "q9"]),
+        ("train[:-8]", ["q0", "q1"]),
+        ("train[-3:-1]", ["q7", "q8"]),
+        ("train[:20%]", ["q0", "q1"]),
+        ("train[80%:]", ["q8", "q9"]),
+        ("train[-25%:]", ["q8", "q9"]),
+        ("train[:33%]", ["q0", "q1", "q2"]),
+    ],
+)
+def test_load_openai_messages_local_applies_negative_and_percent_slices(tmp_path, split, expected):
+    """Local files honor the same slice syntax ``datasets`` accepts, instead of returning every row."""
+    fp = tmp_path / "data.jsonl"
+    fp.write_text(
+        "\n".join(json.dumps({"messages": [{"role": "user", "content": f"q{i}"}]}) for i in range(10)),
+        encoding="utf-8",
+    )
+    rows = tcd._load_openai_messages(str(fp), split=split)
+    assert [r["messages"][0]["content"] for r in rows] == expected
+
+
+def _write_numbered_jsonl(fp, num_rows):
+    fp.write_text(
+        "\n".join(json.dumps({"messages": [{"role": "user", "content": f"q{i}"}]}) for i in range(num_rows)),
+        encoding="utf-8",
+    )
+
+
+def test_load_openai_messages_local_mixed_unit_slice_matches_datasets(tmp_path):
+    """If either bound has ``%`` both are percents, as in ``datasets``."""
+    fp = tmp_path / "data.jsonl"
+    _write_numbered_jsonl(fp, 200)
+    rows = tcd._load_openai_messages(str(fp), split="train[10:50%]")
+    assert [r["messages"][0]["content"] for r in rows] == [f"q{i}" for i in range(20, 100)]
+
+
+@pytest.mark.parametrize("split", ["train[50%:150]", "train[:150%]"])
+def test_load_openai_messages_local_rejects_out_of_range_percent(tmp_path, split):
+    fp = tmp_path / "data.jsonl"
+    _write_numbered_jsonl(fp, 200)
+    with pytest.raises(ValueError, match="Percent slice boundaries"):
+        tcd._load_openai_messages(str(fp), split=split)
+
+
+def test_load_openai_messages_local_rejects_unparsed_slice(tmp_path):
+    fp = tmp_path / "data.jsonl"
+    fp.write_text(json.dumps({"messages": [{"role": "user", "content": "q"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported split slice"):
+        tcd._load_openai_messages(str(fp), split="train[:1.5%]")
+
+
+@pytest.mark.parametrize(
+    ("split", "expected"),
+    [("train[:10%]", list(range(10))), ("train[95%:]", list(range(95, 100))), ("train[-5:]", list(range(95, 100)))],
+)
+def test_load_openai_messages_hf_shuffles_before_percent_and_negative_slices(monkeypatch, split, expected):
+    """Percent and negative slices are applied after the shuffle, like absolute ones."""
+    monkeypatch.setattr(tcd, "_is_hf_repo_id", lambda v: True)
+    calls = {}
+
+    class _FakeDataset:
+        def __len__(self):
+            return 100
+
+        def shuffle(self, seed=None):
+            calls["shuffle_seed"] = seed
+            return self
+
+        def select(self, indices):
+            calls["select_indices"] = list(indices)
+            return self
+
+    def _load_dataset(*args, **kwargs):
+        calls["split"] = kwargs["split"]
+        return _FakeDataset()
+
+    monkeypatch.setattr(tcd, "load_dataset", _load_dataset)
+    tcd._load_openai_messages("org/name", split=split, shuffle_seed=42)
+    assert calls["split"] == "train"
+    assert calls["shuffle_seed"] == 42
+    assert calls["select_indices"] == expected
 
 
 def test_load_openai_messages_hf_shuffle_and_slice(monkeypatch):
@@ -580,6 +678,26 @@ class TestParquetLoading:
         assert result[0]["messages"][0]["content"] == "hello"
         assert result[2]["messages"][1]["content"] == "bar"
 
+    def test_parquet_tool_calls_only_on_calling_turn(self, tmp_path):
+        """Arrow fills `tool_calls` with null on the other turns; they must still normalize."""
+        from datasets import Dataset
+
+        tool_call = {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}
+        messages = [
+            {"role": "user", "content": "Weather?"},
+            {"role": "assistant", "content": "", "tool_calls": [tool_call]},
+            {"role": "tool", "content": "sunny", "tool_call_id": "call_1"},
+            {"role": "assistant", "content": "It is sunny."},
+        ]
+        Dataset.from_list([{"messages": messages}]).to_parquet(tmp_path / "data.parquet")
+
+        row = tcd._load_openai_messages(str(tmp_path), split="train")[0]
+        assert row["messages"][3]["tool_calls"] is None
+
+        normalized = tcd._normalize_messages(row["messages"])
+        assert ["tool_calls" in m for m in normalized] == [False, True, False, False]
+        assert normalized[1]["tool_calls"] == [tool_call]
+
     def test_directory_without_parquet_falls_through(self, tmp_path):
         """A directory without .parquet files should not be handled by the Parquet path."""
         (tmp_path / "data.jsonl").write_text('{"messages": [{"role": "user", "content": "hi"}]}\n')
@@ -707,3 +825,47 @@ def test_chat_dataset_config_positional_layout_is_unchanged():
         "mask_generation_prompt",
         "chat_template_kwargs",
     ]
+
+
+def _word_level_chat_tokenizer():
+    """In-memory word-level tokenizer whose template renders every assistant turn as
+    ``<s_assistant> <think> {reasoning} </think> {content} <eot>``."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    words = ["<pad>", "<unk>", "<eos>", "<s_user>", "<s_assistant>", "<think>", "</think>", "<eot>"]
+    words += ["hi", "why", "R1", "R2", "R3", "ANS1", "ANS2"]
+    backend = Tokenizer(models.WordLevel(vocab={w: i for i, w in enumerate(words)}, unk_token="<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tok = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>")
+    tok.chat_template = (
+        "{% for m in messages %}<s_{{ m.role }}> "
+        "{% if m.role == 'assistant' %}<think> {{ m.reasoning_content or '' }} </think> {% endif %}"
+        "{{ m.content }} <eot> {% endfor %}"
+    )
+    return tok
+
+
+@pytest.mark.parametrize("unshifted", [False, True])
+def test_mask_history_keeps_final_turn_prefix_before_masked_reasoning(tmp_path, unshifted):
+    # Regression: mask_history used to keep only the last contiguous supervised run of the
+    # finished labels, so the hole left by mask_reasoning_content in the final turn was
+    # taken for a turn boundary and "<s_assistant> <think>" lost its supervision.
+    tok = _word_level_chat_tokenizer()
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "ANS1", "reasoning_content": "R1"},
+        {"role": "user", "content": "why"},
+        {"role": "assistant", "content": "ANS2", "reasoning_content": "R2 R3"},
+    ]
+    path = tmp_path / "data.jsonl"
+    path.write_text(json.dumps({"messages": messages}) + "\n")
+
+    ds = tcd.ChatDataset(str(path), tok, mask_history=True, mask_reasoning_content=True, unshifted=unshifted)
+    sample = ds[0]
+
+    if unshifted:
+        supervised_ids = [t for t, m in zip(sample["input_ids"], sample["loss_mask"]) if m]
+    else:
+        supervised_ids = [label for label in sample["labels"] if label != -100]
+    assert tok.convert_ids_to_tokens(supervised_ids) == ["<s_assistant>", "<think>", "</think>", "ANS2", "<eot>"]

@@ -255,6 +255,127 @@ def test_recipe_model_redirects_are_case_insensitive(tmp_path):
     assert routes == {("org/Model", "LLM"): model_doc.docs_page}
 
 
+@pytest.mark.cpu_only
+@pytest.mark.parametrize("model_type", ["Embedding", "Reranking"])
+@pytest.mark.parametrize("guide_checkpoint", ["org/Base-1B", "other/Base-1B", None])
+def test_retrieval_base_checkpoint_redirect_requires_matching_guide(
+    tmp_path: Path, model_type: str, guide_checkpoint: str | None
+) -> None:
+    category = "embedding-models" if model_type == "Embedding" else "reranking-models"
+    route = "/recipes-e2e-examples/retrieval-base-models"
+    docs_config = tmp_path / "docs/fern/docs.yml"
+    docs_config.parent.mkdir(parents=True)
+    docs_config.write_text(
+        yaml.safe_dump(
+            {
+                "redirects": [
+                    {
+                        "source": f"/nemo/automodel/model-coverage/{category}/org/Base-1B",
+                        "destination": f"/nemo/automodel/nightly{route}",
+                    }
+                ]
+            }
+        )
+    )
+    if guide_checkpoint is not None:
+        guide = tmp_path / "docs/guides/retrieval-base-models.mdx"
+        guide.parent.mkdir(parents=True)
+        guide.write_text(
+            f'---\ntitle: "Train from a Base Checkpoint"\nslug: {route.lstrip("/")}\n---\n'
+            f"[Starting checkpoint](https://huggingface.co/{guide_checkpoint})\n"
+        )
+    nav_path = tmp_path / "docs/fern/versions/nightly.yml"
+    nav_path.parent.mkdir(parents=True, exist_ok=True)
+    nav_path.write_text(yaml.safe_dump({"navigation": [
+        {"page": "Base", "path": "../../guides/retrieval-base-models.mdx"}
+    ]}) if guide_checkpoint is not None else yaml.safe_dump({"navigation": []}))
+    release = _ModelRelease("2026-01-01", "org/Base-1B", "", model_type, "recipe.yaml")
+    if guide_checkpoint == "org/Base-1B":
+        assert _resolve_model_card_routes(tmp_path, [release], {}, []) == {("org/Base-1B", model_type): route}
+    else:
+        with pytest.raises(ValueError, match="missing:"):
+            _resolve_model_card_routes(tmp_path, [release], {}, [])
+
+
+@pytest.mark.parametrize(
+    "checkpoint,provider,slug,expected",
+    [
+        ("org/Base-1B", "org", "'recipes-e2e-examples/base'", True),
+        ("org/Base-1B", "org", '"recipes-e2e-examples/base" # routing metadata', True),
+        ("org/Base-1B", "other", "recipes-e2e-examples/base", False),
+        ("meta-llama/Base-1B", "meta", "recipes-e2e-examples/base", True),
+        ("meta-llama/Base-1B", "meta-llama", "recipes-e2e-examples/base", True),
+        ("meta-llama/Base-1B", "mistralai", "recipes-e2e-examples/base", False),
+    ],
+)
+def test_retrieval_guide_redirect_preserves_yaml_slugs_and_publisher_identity(
+    tmp_path: Path, checkpoint: str, provider: str, slug: str, expected: bool
+) -> None:
+    route = "/recipes-e2e-examples/base"
+    docs_config = tmp_path / "docs/fern/docs.yml"
+    docs_config.parent.mkdir(parents=True)
+    docs_config.write_text(
+        yaml.safe_dump(
+            {
+                "redirects": [
+                    {
+                        "source": f"/nemo/automodel/model-coverage/embedding-models/{provider}/Base-1B",
+                        "destination": f"/nemo/automodel/nightly{route}",
+                    }
+                ]
+            }
+        )
+    )
+    guide = tmp_path / "docs/guides/base.mdx"
+    guide.parent.mkdir(parents=True)
+    guide.write_text(
+        f"---\ntitle: Base model training\nslug: {slug}\n---\n"
+        f"[Starting checkpoint](https://huggingface.co/{checkpoint})\n"
+    )
+    nav_path = tmp_path / "docs/fern/versions/nightly.yml"
+    nav_path.parent.mkdir(parents=True, exist_ok=True)
+    nav_path.write_text(yaml.safe_dump({"navigation": [{"page": "Base", "path": "../../guides/base.mdx"}]}))
+    release = _ModelRelease("2026-01-01", checkpoint, "", "Embedding", "recipe.yaml")
+    if expected:
+        assert _resolve_model_card_routes(tmp_path, [release], {}, []) == {(checkpoint, "Embedding"): route}
+    else:
+        with pytest.raises(ValueError, match="missing:"):
+            _resolve_model_card_routes(tmp_path, [release], {}, [])
+
+
+@pytest.mark.parametrize("hidden_slug", ["recipes-e2e-examples/base", "Recipes-E2E-Examples/Base"])
+def test_retrieval_guide_cannot_borrow_identity_from_hidden_page_with_same_slug(
+    tmp_path: Path, hidden_slug: str
+) -> None:
+    docs_config = tmp_path / "docs/fern/docs.yml"
+    docs_config.parent.mkdir(parents=True)
+    docs_config.write_text(
+        yaml.safe_dump(
+            {
+                "redirects": [
+                    {
+                        "source": "/nemo/automodel/model-coverage/embedding-models/org/Base-1B",
+                        "destination": "/nemo/automodel/nightly/recipes-e2e-examples/base",
+                    }
+                ]
+            }
+        )
+    )
+    guides = tmp_path / "docs/guides"
+    guides.mkdir()
+    (guides / "visible.mdx").write_text(
+        "---\ntitle: Visible guide\nslug: recipes-e2e-examples/base\n---\n"
+        "[Unrelated checkpoint](https://huggingface.co/other/Unrelated)\n"
+    )
+    (guides / "hidden.mdx").write_text(
+        f"---\ntitle: Hidden guide\nslug: {hidden_slug}\n---\n"
+        "[Starting checkpoint](https://huggingface.co/org/Base-1B)\n"
+    )
+    release = _ModelRelease("2026-01-01", "org/Base-1B", "", "Embedding", "recipe.yaml")
+    with pytest.raises(ValueError, match="guide routes collide case-insensitively"):
+        _resolve_model_card_routes(tmp_path, [release], {}, [])
+
+
 def test_case_insensitive_redirect_cannot_shadow_a_canonical_card(tmp_path):
     docs_config_path = tmp_path / "docs" / "fern" / "docs.yml"
     docs_config_path.parent.mkdir(parents=True)
@@ -520,9 +641,11 @@ def test_sync_tables_writes_support_log_homepage_and_registry(tmp_path):
     assert len([line for line in support_log.splitlines() if re.match(r"\| \d{4}-\d{2}-\d{2} \|", line)]) == len(
         releases
     )
-    assert (
-        len([line for line in homepage.splitlines() if re.match(r"\| \d{4}-\d{2}-\d{2} \|", line)]) == TABLE_ROW_COUNT
-    )
+    homepage_rows = [
+        line for line in homepage.splitlines() if re.match(r"\| (?:\d{4}-\d{2}-\d{2}|Unreleased) \|", line)
+    ]
+    assert len(homepage_rows) == TABLE_ROW_COUNT
+    assert sum(line.startswith("| Unreleased |") for line in homepage_rows) == 1
     assert "[Model-0](/model-coverage/large-language-models/test/model)" in homepage
     assert "| `NewModel` | NeMo native | `models.new.NewModel` |" in (
         tmp_path / "docs" / "model-coverage" / "overview.mdx"
@@ -838,3 +961,153 @@ def test_recent_support_uses_permalink_for_documented_card(tmp_path, monkeypatch
 
     without_recipe = coverage._collect_support_entries(tmp_path, old_releases, [model], {})
     assert without_recipe[0].recipe_link == ""
+
+
+def test_uncommitted_reference_card_is_included_before_first_commit(tmp_path, monkeypatch):
+    from tools.docs.build import coverage_tables as coverage
+
+    monkeypatch.setattr(coverage, "_load_file_addition_date", lambda root, path: None)
+    model = _ModelDoc("VLM", "/model-coverage/vision-language-models/org/Model", (), "Model", "docs/model.mdx")
+    entries = coverage._collect_support_entries(tmp_path, [], [model], {})
+    assert len(entries) == 1
+    assert entries[0].date == "Unreleased"
+    assert entries[0].model_link == "[Model](/model-coverage/vision-language-models/org/Model)"
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("checkpoint", ["org/new-model", "checkpoints/local-model"])
+def test_new_recipe_can_be_validated_before_its_first_commit(tmp_path: Path, staged: bool, checkpoint: str):
+    from tools.docs.build import coverage_tables as coverage
+
+    existing = tmp_path / "examples/llm_finetune/existing.yaml"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("model:\n  pretrained_model_name_or_path: org/existing\n")
+    _commit_recipes(tmp_path)
+    added = existing.with_name("new.yaml")
+    added.write_text(f"model:\n  pretrained_model_name_or_path: {checkpoint}\n")
+    if staged:
+        subprocess.run(["git", "-C", str(tmp_path), "add", str(added)], check=True)
+
+    dates = coverage._load_recipe_addition_dates(tmp_path)
+    assert dates["examples/llm_finetune/existing.yaml"] == "2026-07-30"
+    assert dates["examples/llm_finetune/new.yaml"] == "Unreleased"
+    releases = _load_model_releases(tmp_path, {})
+    if checkpoint.startswith("org/"):
+        added_release = next(release for release in releases if release.hf_model_id == checkpoint)
+        assert added_release.release_date == "Unreleased"
+    else:
+        assert [release.hf_model_id for release in releases] == ["org/existing"]
+
+
+def test_missing_history_for_committed_recipe_still_fails(tmp_path: Path, monkeypatch):
+    from tools.docs.build import coverage_tables as coverage
+
+    recipe = tmp_path / "examples/llm_finetune/model.yaml"
+    recipe.parent.mkdir(parents=True)
+    recipe.write_text("model:\n  pretrained_model_name_or_path: org/model\n")
+    _commit_recipes(tmp_path)
+    run_git = coverage._run_git
+
+    def missing_history(root: Path, args: list[str]) -> str:
+        return "" if args[0] == "log" else run_git(root, args)
+
+    monkeypatch.setattr(coverage, "_run_git", missing_history)
+    with pytest.raises(ValueError, match="Missing recipe additions"):
+        coverage._load_recipe_addition_dates(tmp_path)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_changed_recipe_model_can_be_validated_before_commit(tmp_path: Path, staged: bool):
+    recipe = tmp_path / "examples/llm_finetune/model.yaml"
+    recipe.parent.mkdir(parents=True)
+    recipe.write_text("model:\n  pretrained_model_name_or_path: org/original\n")
+    _commit_recipes(tmp_path)
+    recipe.write_text("model:\n  pretrained_model_name_or_path: org/released\n")
+    if staged:
+        subprocess.run(["git", "-C", str(tmp_path), "add", str(recipe)], check=True)
+    releases = _load_model_releases(tmp_path, {})
+    assert [(release.hf_model_id, release.release_date) for release in releases] == [("org/released", "Unreleased")]
+
+
+def test_missing_introduction_for_committed_model_still_fails(tmp_path: Path, monkeypatch):
+    from tools.docs.build import coverage_tables as coverage
+
+    recipe = tmp_path / "examples/llm_finetune/model.yaml"
+    recipe.parent.mkdir(parents=True)
+    recipe.write_text("model:\n  pretrained_model_name_or_path: org/model\n")
+    _commit_recipes(tmp_path)
+    monkeypatch.setattr(coverage, "_load_model_introduction_dates", lambda root: {})
+    with pytest.raises(ValueError, match="Could not find when org/model"):
+        _load_model_releases(tmp_path, {})
+
+
+@pytest.mark.parametrize("model_type", ["Embedding", "Reranking"])
+@pytest.mark.parametrize("visible_mode", ["inferred", "outside_guides", "correct"])
+def test_guide_evidence_belongs_to_the_navigated_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_type: str, visible_mode: str
+) -> None:
+    from tools.docs.checks import navigation
+
+    route = "/recipes-e2e-examples/base"
+    category = "embedding-models" if model_type == "Embedding" else "reranking-models"
+    config = tmp_path / "docs/fern/docs.yml"
+    config.parent.mkdir(parents=True)
+    redirects = [{"source": f"/nemo/automodel/model-coverage/{category}/org/Base-1B",
+                  "destination": f"/nemo/automodel/nightly{route}"}]
+    redirects.extend({"source": f"/nemo/automodel/model-coverage/large-language-models/meta/{name}",
+                      "destination": "/nemo/automodel/model-coverage/large-language-models/meta/Llama-3.1-8B"}
+                     for name in ("Meta-Llama-3.1-8B", "Meta-Llama-3.1-8B-Instruct"))
+    config.write_text(yaml.safe_dump({"redirects": redirects}))
+    guides = tmp_path / "docs/guides"
+    guides.mkdir()
+    if visible_mode != "correct":
+        (guides / "hidden.mdx").write_text(
+            f"---\ntitle: Hidden\nslug: {route[1:]}\n---\n"
+            "[Checkpoint](https://huggingface.co/org/Base-1B)\n"
+        )
+    visible = tmp_path / ("docs/elsewhere/visible.mdx" if visible_mode == "outside_guides" else "docs/guides/visible.mdx")
+    visible.parent.mkdir(parents=True, exist_ok=True)
+    slug = "" if visible_mode == "inferred" else f"slug: {route[1:]}\n"
+    checkpoint = "org/Base-1B" if visible_mode == "correct" else "other/Unrelated"
+    visible.write_text(f"---\ntitle: Visible\n{slug}---\n[Checkpoint](https://huggingface.co/{checkpoint})\n")
+    nav = tmp_path / "docs/fern/versions/nightly.yml"
+    nav.parent.mkdir(parents=True)
+    nav.write_text(yaml.safe_dump({"navigation": [{"section": "Examples", "slug": "recipes-e2e-examples", "contents": [
+        {"page": "Base", "slug": "base", "path": "../../" + str(visible.relative_to(tmp_path / "docs"))}
+    ]}]}))
+    release = _ModelRelease("2026-01-01", "org/Base-1B", "", model_type, "recipe.yaml")
+    monkeypatch.setattr(navigation, "_load_model_releases", lambda *_: [release])
+    if visible_mode == "correct":
+        assert _resolve_model_card_routes(tmp_path, [release], {}, []) == {("org/Base-1B", model_type): route}
+        navigation._validate_recipe_routes(tmp_path)
+    else:
+        with pytest.raises(ValueError, match="missing:"):
+            _resolve_model_card_routes(tmp_path, [release], {}, [])
+        with pytest.raises(ValueError, match="missing:"):
+            navigation._validate_recipe_routes(tmp_path)
+
+
+@pytest.mark.parametrize("model_type", ["Embedding", "Reranking"])
+@pytest.mark.parametrize("suffix,accepted", [("", True), ("?download=true", True), ("#usage", True), ("/tree/main", True), ("%2Dwrong", False)])
+def test_guide_links_match_complete_checkpoint_segments(
+    tmp_path: Path, model_type: str, suffix: str, accepted: bool
+) -> None:
+    category = "embedding-models" if model_type == "Embedding" else "reranking-models"
+    config = tmp_path / "docs/fern/docs.yml"
+    config.parent.mkdir(parents=True)
+    route = "/recipes-e2e-examples/base"
+    config.write_text(yaml.safe_dump({"redirects": [
+        {"source": f"/nemo/automodel/model-coverage/{category}/org/Embed-1B", "destination": f"/nemo/automodel/nightly{route}"}
+    ]}))
+    guide = tmp_path / "docs/guides/base.mdx"
+    guide.parent.mkdir()
+    guide.write_text(f"---\ntitle: Base\nslug: {route[1:]}\n---\n[Checkpoint](https://huggingface.co/org/Embed-1B{suffix})\n")
+    nav = tmp_path / "docs/fern/versions/nightly.yml"
+    nav.parent.mkdir()
+    nav.write_text(yaml.safe_dump({"navigation": [{"page": "Base", "path": "../../guides/base.mdx"}]}))
+    release = _ModelRelease("2026-01-01", "org/Embed-1B", "", model_type, "recipe.yaml")
+    if accepted:
+        assert _resolve_model_card_routes(tmp_path, [release], {}, []) == {("org/Embed-1B", model_type): route}
+    else:
+        with pytest.raises(ValueError, match="missing:"):
+            _resolve_model_card_routes(tmp_path, [release], {}, [])
